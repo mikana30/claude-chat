@@ -274,10 +274,11 @@ WHISPER_MAX = 16000 * 2 * 120   # tk-whisper's own cap: 2 minutes
 # Dictation clip library (Mike 2026-11-29: "let's save dictation clips until we have a really strong library").
 # Each dictation piece is kept as a 16 kHz WAV plus a JSON note (Whisper's words, why the page cut it, when),
 # so a bad transcription can be listened to and compared with the Go keyboard. Saving stops by itself at
-# DICT_CLIP_MAX clips; CHAT_DICT_CLIPS=1 turns it on (only claude-chat.service, Mike's, has it). Clips stay on uriel only.
-DICT_CLIP_DIR = os.path.expanduser(os.environ.get("CHAT_DICT_CLIP_DIR", "~/chat-dict-clips"))
+# DICT_CLIP_MAX clips; each person's clips go in their own folder (CHAT_USER); CHAT_DICT_CLIPS=0 turns it off. Clips stay on uriel only.
+DICT_CLIP_DIR = os.path.join(os.path.expanduser(os.environ.get("CHAT_DICT_CLIP_DIR", "~/chat-dict-clips")),
+                             re.sub(r"[^a-z0-9]+", "", (os.environ.get("CHAT_USER") or "Mike").lower()) or "mike")
 DICT_CLIP_MAX = int(os.environ.get("CHAT_DICT_CLIP_MAX", "400"))
-DICT_CLIPS_ON = os.environ.get("CHAT_DICT_CLIPS", "0") == "1"   # on only for Mike's server (drop-in), never Shana's, Colter's or Haven's
+DICT_CLIPS_ON = os.environ.get("CHAT_DICT_CLIPS", "1") != "0"   # every chat: Mike 11/29 "we need to train on their voices too"
 
 
 def save_dict_clip(pcm, text, seg, ua):
