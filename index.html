@@ -555,7 +555,7 @@ const Mic=(function(){
     fetch('/miclog',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).catch(()=>{});
     newStats();vadPeak=0;
   }
-  function resetSeg(){bufs=[];segMs=0;speechMs=0;quietMs=0;idleMs=0;bargeMs=0;}
+  function resetSeg(){bufs=[];segMs=0;speechMs=0;quietMs=0;idleMs=0;bargeMs=0;rawRms=[];}
   function pcm(){  // float chunks at ctx.sampleRate -> Int16 at 16 kHz
     let n=0;for(const b of bufs)n+=b.length;const all=new Float32Array(n);let o=0;for(const b of bufs){all.set(b,o);o+=b.length;}
     const r=ctx.sampleRate/RATE,m=Math.floor(n/r),out=new Int16Array(m);
@@ -568,6 +568,29 @@ const Mic=(function(){
     report(why);resetSeg();
     if(o&&o.onSegment)o.onSegment(p,why);
   }
+  // Dictation records everything, like the Go keyboard (Mike 2026-11-29: with the shower on the chat mic "cannot
+  // hear me... On-screen keyboard microphone is working fine"). No loudness or speech-detector gate: steady loud
+  // noise was learned as background and his voice fell under the bar, and the detector scored his voice over the
+  // shower at only 0.14-0.26. Every piece goes to Whisper, which drops empty ones. A piece is cut at a real pause
+  // after RAW_MIN_MS (quietest ~0.3 s from 2.5 s before that on, at most RAW_QUIET of the piece's median level),
+  // or at the quietest spot once it reaches RAW_MAX_MS: the keyboard's 10-22 s rule. The orb path is unchanged.
+  const RAW_MIN_MS=10000,RAW_MAX_MS=22000,RAW_QUIET=0.25,RAW_WIN=7;
+  let rawRms=[];
+  function rawFrame(rms,ms){
+    rawRms.push(rms+1e-5);if(st)st.loud++;speechMs=segMs;
+    if(segMs<RAW_MIN_MS)return;
+    const n=rawRms.length,lo=Math.max(0,Math.floor((RAW_MIN_MS-2500)/ms));
+    if(n-lo<RAW_WIN+2)return;
+    let best=-1,bv=1e9;
+    for(let i=lo;i+RAW_WIN<=n;i++){let a=0;for(let k=0;k<RAW_WIN;k++)a+=rawRms[i+k];if(a<bv){bv=a;best=i;}}
+    const med=rawRms.slice().sort((a,b)=>a-b)[Math.floor(n/2)],q=bv/RAW_WIN/med;
+    if(q>RAW_QUIET&&segMs<RAW_MAX_MS)return;
+    rawCut(best+Math.floor(RAW_WIN/2),q>RAW_QUIET?'max':'pause',ms);
+  }
+  function rawCut(at,why,ms){  // hand frames [0,at) to Whisper, keep the rest as the start of the next piece
+    const keep=bufs.slice(at),keepR=rawRms.slice(at);bufs=bufs.slice(0,at);segMs=bufs.length*ms;speechMs=segMs;
+    emit(why);bufs=keep;rawRms=keepR;segMs=keep.length*ms;speechMs=segMs;
+  }
   function keepLeadIn(ms){while(bufs.length>1&&(bufs.length-1)*ms>PREROLL_MS){bufs.shift();segMs-=ms;}}
   function frame(e){
     if(!on||!opts)return;
@@ -576,6 +599,7 @@ const Mic=(function(){
     lvl=Math.min(1,rms*10);
     if(st){st.frames++;st.sum+=rms;if(rms>st.peak)st.peak=rms;}
     bufs.push(new Float32Array(x));segMs+=ms;
+    if(opts.raw){rawFrame(rms,ms);return;}
     if(opts.barge){  // Astrid is speaking: only a voice well above her own echo counts
       keepLeadIn(ms);
       if(Date.now()-armT<BARGE_LEARN_MS){echo=Math.max(echo,rms);return;}   // learn how loud her echo is first
@@ -641,7 +665,7 @@ const Mic=(function(){
   }
   function stop(flush){  // flush=true hands over what was said so far
     const o=opts,wasOn=on;
-    if(wasOn&&flush&&(speechMs>=MIN_SPEECH_MS||vadPeak>=VAD_START)){speechMs=Math.max(speechMs,MIN_SPEECH_MS);emit('stop');}   // Mike 11/29: never throw away words heard before a stop
+    if(wasOn&&flush&&(o&&o.raw?segMs>=300:(speechMs>=MIN_SPEECH_MS||vadPeak>=VAD_START))){speechMs=Math.max(speechMs,MIN_SPEECH_MS);emit('stop');}   // Mike 11/29: never throw away words heard before a stop
     else if(wasOn&&st&&st.frames)report('closed');
     on=false;opts=null;lvl=0;
     try{if(node){node.onaudioprocess=null;node.disconnect();}if(src)src.disconnect();}catch(e){}
@@ -713,9 +737,12 @@ micBtn.addEventListener('click',()=>{stopDictation();Mic.prime();convo?endConvo(
 const dictBtn=document.getElementById('dict');let dictOn=false,dictChain=Promise.resolve();
 const DICT_TITLE='Dictate: speak to type into the box; tap again to stop';
 if(!Mic.ok){dictBtn.disabled=true;dictBtn.title='This browser cannot record audio';}
+let dictEmptyMs=0;
 function dictAdd(p){
+  const pms=p.length/16;
   dictChain=dictChain.then(()=>transcribe(p,'dict')).then(t=>{
-    if(!t)return;const cur=input.value.replace(/\s+$/,'');
+    if(!t){dictEmptyMs+=pms;if(dictOn&&dictEmptyMs>=DICT_IDLE_MS){Mic.stop(false);dictDone();}return;}   // a minute of nothing: stop, as before
+    dictEmptyMs=0;const cur=input.value.replace(/\s+$/,'');
     input.value=(cur?cur+' ':'')+t;input.dispatchEvent(new Event('input'));
   }).catch(e=>add('error','Mic: could not get the words ('+e.message+')'));
 }
@@ -723,10 +750,9 @@ function dictDone(){dictOn=false;dictBtn.classList.remove('listening');dictBtn.t
 function stopDictation(){if(!dictOn)return;Mic.stop(true);dictDone();}
 function startDictation(){
   if(!Mic.ok||dictOn||convo)return;
-  Vad.load();   // Mike 11/29: dictation used loudness only unless the orb had run first on this page
-  dictOn=true;dictBtn.classList.add('listening');dictBtn.title='Stop dictating';
-  Mic.start({mode:'dict',pauseMs:DICT_PAUSE_MS,noSpeechMs:DICT_IDLE_MS,maxMs:MAX_MS,
-             onSegment:(p,why)=>{if(p)dictAdd(p);else if(why==='nospeech'){Mic.stop(false);dictDone();}}})
+  dictOn=true;dictEmptyMs=0;dictBtn.classList.add('listening');dictBtn.title='Stop dictating';
+  Mic.start({mode:'dict',raw:true,
+             onSegment:(p,why)=>{if(p)dictAdd(p);}})
     .catch(e=>{micFail(e);dictDone();});
 }
 dictBtn.addEventListener('click',()=>{Mic.prime();dictOn?stopDictation():startDictation();});

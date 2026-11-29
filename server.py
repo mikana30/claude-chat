@@ -5,7 +5,7 @@ Runs one long-lived `claude -p --input-format stream-json` per chat session, wit
 server in the user config (OpenBrain included), CLAUDE.md auto-discovery.
 Streams text deltas and tool activity to the browser as server-sent events.
 """
-import collections, glob, hmac, io, json, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.request, uuid, wave
+import collections, glob, hmac, io, json, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, wave
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -298,9 +298,34 @@ def save_dict_clip(pcm, text, seg, ua):
         log(f"dict clip save failed: {e}")
 
 
-def whisper_text(pcm):
-    req = urllib.request.Request(f"{WHISPER_URL}/transcribe", data=pcm, method="POST",
-                                 headers={"Content-Type": "application/octet-stream"})
+# Dictation now sends every piece, noise included (Mike 2026-11-29, shower), so it uses the Go keyboard's
+# Whisper hint sentence (clean on its saved clips; it keeps punctuation) and drops the keyboard's known
+# invented lines (YouTube-subtitle filler Whisper makes up from noise or silence).
+DICT_PROMPT = "Okay. Here is what I need, please."
+DICT_HALLUCINATIONS = re.compile(
+    r"thanks? (you )?(so |very )?much for watching|thanks? (you )?for watching"
+    r"|see you (guys )?(in the )?next (video|time|one)|like and subscribe"
+    r"|please subscribe|don't forget to subscribe|subtitles? by"
+    r"|captions? by|transcribed by|amara\.org", re.I)
+DICT_BARE_THANKS = re.compile(r"\W*(thanks|thank you)( so| very)?( much)?( for (that|this))?\W*|\W*you\W*", re.I)
+
+
+def dict_clean(text):
+    parts = re.split(r"(?<=[.!?])\s+", text or "")
+    kept = [p for p in parts if p and not DICT_HALLUCINATIONS.search(p)]
+    out = " ".join(kept).strip()
+    if DICT_BARE_THANKS.fullmatch(out or "x"):
+        out = ""
+    if out != (text or "").strip():
+        log(f"stt dict dropped invented text: {text!r} -> {out!r}")
+    return out
+
+
+def whisper_text(pcm, prompt=None):
+    hdr = {"Content-Type": "application/octet-stream"}
+    if prompt:
+        hdr["X-Prompt"] = urllib.parse.quote(prompt)
+    req = urllib.request.Request(f"{WHISPER_URL}/transcribe", data=pcm, method="POST", headers=hdr)
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
@@ -1011,8 +1036,12 @@ class Handler(BaseHTTPRequestHandler):
                 if seg:
                     log(f"stt seg {seg}")   # why the page ended the turn (pause/done/max) + its timings
                 pcm = self.rfile.read(n)
-                text = (chat_voice.transcribe(pcm, self.headers.get("User-Agent"), whisper_text)
-                        if VOICEID else whisper_text(pcm))
+                dictating = (self.headers.get("X-Mode") or "") == "dict"
+                stt = (lambda b: whisper_text(b, DICT_PROMPT)) if dictating else whisper_text
+                text = (chat_voice.transcribe(pcm, self.headers.get("User-Agent"), stt)
+                        if VOICEID else stt(pcm))
+                if dictating:
+                    text = dict_clean(text)
                 if DICT_CLIPS_ON and (self.headers.get("X-Mode") or "") == "dict":
                     save_dict_clip(pcm, text, seg, self.headers.get("User-Agent"))
             except Exception as e:
