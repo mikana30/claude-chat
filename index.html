@@ -653,8 +653,8 @@ const Mic=(function(){
   function finish(){if(!on)return;emit(speechMs>=MIN_SPEECH_MS?'done':'nospeech');}   // "Done": end this turn now
   return {ok,prime,start,stop,finish,level:()=>on?lvl:0,active:()=>on||starting,barging:()=>!!(opts&&opts.barge)};
 })();
-function transcribe(p){
-  return fetch('/transcribe',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Seg':p.why||''},body:p.buffer})
+function transcribe(p,mode){
+  return fetch('/transcribe',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Seg':p.why||'','X-Mode':mode||''},body:p.buffer})
     .then(r=>r.ok?r.json():r.text().then(t=>{throw new Error('HTTP '+r.status+(t?': '+t.slice(0,120):''))}))
     .then(j=>(j.text||'').replace(/\s+/g,' ').trim());
 }
@@ -714,7 +714,7 @@ const dictBtn=document.getElementById('dict');let dictOn=false,dictChain=Promise
 const DICT_TITLE='Dictate: speak to type into the box; tap again to stop';
 if(!Mic.ok){dictBtn.disabled=true;dictBtn.title='This browser cannot record audio';}
 function dictAdd(p){
-  dictChain=dictChain.then(()=>transcribe(p)).then(t=>{
+  dictChain=dictChain.then(()=>transcribe(p,'dict')).then(t=>{
     if(!t)return;const cur=input.value.replace(/\s+$/,'');
     input.value=(cur?cur+' ':'')+t;input.dispatchEvent(new Event('input'));
   }).catch(e=>add('error','Mic: could not get the words ('+e.message+')'));

@@ -271,6 +271,32 @@ WHISPER_URL = os.environ.get("CHAT_WHISPER_URL", "http://100.116.82.95:8791")
 WHISPER_MAX = 16000 * 2 * 120   # tk-whisper's own cap: 2 minutes
 
 
+# Dictation clip library (Mike 2026-11-29: "let's save dictation clips until we have a really strong library").
+# Each dictation piece is kept as a 16 kHz WAV plus a JSON note (Whisper's words, why the page cut it, when),
+# so a bad transcription can be listened to and compared with the Go keyboard. Saving stops by itself at
+# DICT_CLIP_MAX clips; CHAT_DICT_CLIPS=1 turns it on (only claude-chat.service, Mike's, has it). Clips stay on uriel only.
+DICT_CLIP_DIR = os.path.expanduser(os.environ.get("CHAT_DICT_CLIP_DIR", "~/chat-dict-clips"))
+DICT_CLIP_MAX = int(os.environ.get("CHAT_DICT_CLIP_MAX", "400"))
+DICT_CLIPS_ON = os.environ.get("CHAT_DICT_CLIPS", "0") == "1"   # on only for Mike's server (drop-in), never Shana's, Colter's or Haven's
+
+
+def save_dict_clip(pcm, text, seg, ua):
+    try:
+        os.makedirs(DICT_CLIP_DIR, exist_ok=True)
+        if len([f for f in os.listdir(DICT_CLIP_DIR) if f.endswith(".wav")]) >= DICT_CLIP_MAX:
+            return
+        import wave
+        stem = os.path.join(DICT_CLIP_DIR, time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time()*1000) % 1000:03d}")
+        with wave.open(stem + ".wav", "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm)
+        with open(stem + ".json", "w") as f:
+            json.dump({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "seconds": round(len(pcm) / 32000, 2),
+                       "whisper": text, "seg": seg, "ua": (ua or "")[:200], "correct": None}, f)
+        log(f"dict clip saved {os.path.basename(stem)}")
+    except Exception as e:
+        log(f"dict clip save failed: {e}")
+
+
 def whisper_text(pcm):
     req = urllib.request.Request(f"{WHISPER_URL}/transcribe", data=pcm, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})
@@ -986,6 +1012,8 @@ class Handler(BaseHTTPRequestHandler):
                 pcm = self.rfile.read(n)
                 text = (chat_voice.transcribe(pcm, self.headers.get("User-Agent"), whisper_text)
                         if VOICEID else whisper_text(pcm))
+                if DICT_CLIPS_ON and (self.headers.get("X-Mode") or "") == "dict":
+                    save_dict_clip(pcm, text, seg, self.headers.get("User-Agent"))
             except Exception as e:
                 log(f"stt error: {e}")
                 self.send_error(502, str(e)[:200])
