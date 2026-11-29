@@ -591,15 +591,21 @@ const Mic=(function(){
     // Mike 11/6 (driving): road noise never gave a quiet frame, so the floor stayed at the parked-car level,
     // every frame counted as speech and the turn ran until Done. A steady hum sets the minimum of the last ~4 s;
     // lift the floor to it. Speech has gaps, so it rarely lifts the minimum (keeps the 11/6 tail fix intact).
-    recent.push(rms);if(recent.length>NOISE_WIN)recent.shift();
-    // 11/6 drive 2: the minimum sat below the hum's usual level and half the frames still read loud; use the
-    // 20th percentile of the window instead (speech gaps still keep it near the background).
-    if(recent.length===NOISE_WIN){const q=recent.slice().sort((a,b)=>a-b)[Math.floor(NOISE_WIN*0.2)];if(q>floor)floor=q;}
     if(!vad&&Vad.ready)vad=Vad.make();
     if(vad){let x16=x;if(ctx.sampleRate!==16000){const r=ctx.sampleRate/16000,m=Math.floor(x.length/r);x16=new Float32Array(m);for(let i=0;i<m;i++)x16[i]=x[Math.floor(i*r)];}
       vad.push(x16,0,p=>{vadAcc=Math.max(vadAcc,p);vadGot=true;});}
     const vp=vadGot?vadAcc:vadLast;vadLast=vp;vadAcc=0;vadGot=false;if(vp>vadPeak)vadPeak=vp;
     const talking=speechMs>=MIN_SPEECH_MS;
+    // Mike 2026-11-29: "my voice is not background noise". On 11/29 the floor climbed to his own voice (0.20-0.25)
+    // during dictation and his quieter words after a pause fell under the bar and were dropped. The background
+    // window now learns only from frames that are not his voice: with the speech detector, frames it calls
+    // not-speech; without it, only frames before he starts talking in a stretch. Road hum still lifts the floor
+    // (it is not speech to the detector, and it is there before he talks), so the 11/6 drive fixes stay intact.
+    const notVoice=vad?vp<VAD_HOLD:!talking;
+    if(notVoice){recent.push(rms);if(recent.length>NOISE_WIN)recent.shift();}
+    // 11/6 drive 2: the minimum sat below the hum's usual level and half the frames still read loud; use the
+    // 20th percentile of the window instead (speech gaps still keep it near the background).
+    if(notVoice&&recent.length===NOISE_WIN){const q=recent.slice().sort((a,b)=>a-b)[Math.floor(NOISE_WIN*0.2)];if(q>floor)floor=q;}
     // 11/6 drive 3: with the floor at road level (0.19), floor*3 put the start bar above his voice (peak 0.34) and the
     // mic heard nothing. Above a quiet room the margin is capped as an amount over the floor, not a multiple of it.
     const loud=vad?vp>(talking?VAD_HOLD:VAD_START)
@@ -629,13 +635,13 @@ const Mic=(function(){
       if(!opts){sm.getTracks().forEach(t=>t.stop());stream=null;return;}   // stopped (e.g. Mute) while audio resumed
       src=ctx.createMediaStreamSource(stream);node=ctx.createScriptProcessor(FRAME,1,1);
       node.onaudioprocess=frame;src.connect(node);node.connect(ctx.destination);   // output stays silent
-      resetSeg();newStats();armT=Date.now();echo=0.01;vad=Vad.make();vadLast=0;on=true;
+      resetSeg();newStats();armT=Date.now();echo=0.01;vad=Vad.make();vadLast=0;floor=0.004;recent=[];on=true;   // fresh background each time the mic opens (11/29: a floor learned from his voice carried over)
     }catch(e){opts=null;throw e;}
     finally{starting=false;}
   }
   function stop(flush){  // flush=true hands over what was said so far
     const o=opts,wasOn=on;
-    if(wasOn&&flush&&speechMs>=MIN_SPEECH_MS)emit('stop');
+    if(wasOn&&flush&&(speechMs>=MIN_SPEECH_MS||vadPeak>=VAD_START)){speechMs=Math.max(speechMs,MIN_SPEECH_MS);emit('stop');}   // Mike 11/29: never throw away words heard before a stop
     else if(wasOn&&st&&st.frames)report('closed');
     on=false;opts=null;lvl=0;
     try{if(node){node.onaudioprocess=null;node.disconnect();}if(src)src.disconnect();}catch(e){}
@@ -717,6 +723,7 @@ function dictDone(){dictOn=false;dictBtn.classList.remove('listening');dictBtn.t
 function stopDictation(){if(!dictOn)return;Mic.stop(true);dictDone();}
 function startDictation(){
   if(!Mic.ok||dictOn||convo)return;
+  Vad.load();   // Mike 11/29: dictation used loudness only unless the orb had run first on this page
   dictOn=true;dictBtn.classList.add('listening');dictBtn.title='Stop dictating';
   Mic.start({mode:'dict',pauseMs:DICT_PAUSE_MS,noSpeechMs:DICT_IDLE_MS,maxMs:MAX_MS,
              onSegment:(p,why)=>{if(p)dictAdd(p);else if(why==='nospeech'){Mic.stop(false);dictDone();}}})
