@@ -623,7 +623,10 @@ const Mic=(function(){
     starting=true;prime();
     try{
       if(!ctx)throw new Error('audio is not available in this browser');
-      const sm=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:true}});
+      // Dictation: Chrome's auto gain off (Mike 2026-11-29: right length, wrong words). Dictation peaks were
+      // 0.07-0.21 on 11/28 (good) and mostly 0.96-0.98, i.e. clipped, on 11/29 with the Go's mic still at 27%.
+      const agc=!(opts&&opts.mode==='dict');
+      const sm=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:agc}});
       if(!opts){sm.getTracks().forEach(t=>t.stop());return;}   // stopped while the mic was opening
       stream=sm;if(ctx.state!=='running')await ctx.resume().catch(()=>{});
       if(!opts){sm.getTracks().forEach(t=>t.stop());stream=null;return;}   // stopped (e.g. Mute) while audio resumed
