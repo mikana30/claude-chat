@@ -625,7 +625,12 @@ const Mic=(function(){
     // window now learns only from frames that are not his voice: with the speech detector, frames it calls
     // not-speech; without it, only frames before he starts talking in a stretch. Road hum still lifts the floor
     // (it is not speech to the detector, and it is there before he talks), so the 11/6 drive fixes stay intact.
-    const notVoice=vad?vp<VAD_HOLD:!talking;
+    // Mike 2026-11-29 (astrid-change 20261129-1634-c87e): "background must be measured against the wake mic levels (not
+    // the voice but the noise before) as it can't be measured during my speech". With the detector, the background learns
+    // only before he starts speaking in this turn (no speech heard yet, or a lone blip has died away) and never from the
+    // frames between his words; once he talks it is held for the turn. Road hum is there before he talks, so it is still
+    // learned. Without the detector the 129d7f5 rule holds (only before he is talking).
+    const notVoice=vad?speechMs===0&&vp<VAD_HOLD:!talking;
     if(notVoice){recent.push(rms);if(recent.length>NOISE_WIN)recent.shift();}
     // 11/6 drive 2: the minimum sat below the hum's usual level and half the frames still read loud; use the
     // 20th percentile of the window instead (speech gaps still keep it near the background).
@@ -636,7 +641,7 @@ const Mic=(function(){
       :rms>(talking?Math.max(TAIL_MIN,Math.min(floor*TAIL_X,floor+0.03)):Math.max(0.012,Math.min(floor*3,floor+0.05)));
     // Once he is talking, one loud frame (a road bump) no longer restarts the pause clock; two in a row (~250 ms) do.
     if(loud){speechMs+=ms;loudRun++;if(!talking||loudRun>=2)quietMs=0;else quietMs+=ms;if(st)st.loud++;}
-    else{loudRun=0;quietMs+=ms;if(!talking)floor=floor*0.95+rms*0.05;}
+    else{loudRun=0;quietMs+=ms;if(notVoice)floor=floor*0.95+rms*0.05;}   // c87e: only before he speaks (no-detector: same as before)
     const heard=speechMs>=MIN_SPEECH_MS;
     if(!heard){  // keep only a short lead-in so the first syllable survives, drop older silence
       idleMs+=ms;keepLeadIn(ms);
