@@ -249,8 +249,18 @@ def astrid_token():
         return ""
 
 
+# Heteronyms (Astrid change 20261202-1647-402b): the same pass as brain.tts, so the orb says "go live" and
+# "where I live" right too. Missing module: text goes out unchanged.
+try:
+    sys.path.insert(0, os.path.expanduser("~/astrid-brain"))
+    import heteronyms   # noqa: E402
+except Exception:
+    heteronyms = None
+
+
 def astrid_wav(text):
-    req = urllib.request.Request(f"{ASTRID_URL}/tts", data=json.dumps({"text": text}).encode(),
+    spoken = heteronyms.fix(text) if heteronyms else text
+    req = urllib.request.Request(f"{ASTRID_URL}/tts", data=json.dumps({"text": spoken}).encode(),
                                  method="POST", headers={"Content-Type": "application/json",
                                                          "Authorization": f"Bearer {astrid_token()}"})
     t0 = time.time()
