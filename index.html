@@ -564,7 +564,7 @@ const Mic=(function(){
   }
   function emit(why){  // hand the segment (or null = nothing said) to the caller and start a fresh one
     const o=opts,heard=speechMs>=MIN_SPEECH_MS,p=heard?pcm():null;
-    if(p)p.why=`${why} seg=${Math.round(segMs)} speech=${Math.round(speechMs)} floor=${floor.toFixed(4)}`;
+    if(p)p.why=`${why} seg=${Math.round(segMs)} speech=${Math.round(speechMs)} floor=${floor.toFixed(4)} peak=${st?st.peak.toFixed(4):'0'}`;   // peak: saved with the orb clip (20261203-0457-9a87)
     report(why);resetSeg();
     if(o&&o.onSegment)o.onSegment(p,why);
   }

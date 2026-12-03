@@ -308,6 +308,40 @@ def save_dict_clip(pcm, text, seg, ua):
         log(f"dict clip save failed: {e}")
 
 
+# Orb clip library (astrid-change 20261203-0457-9a87; Mike 2026-12-03: "yes" to saving the orb's recordings like
+# the dictation button does). Each orb turn's 16 kHz PCM, exactly as sent to tk-whisper, is kept as a WAV plus a JSON
+# note (Whisper's words, device, mic floor/peak from the page, when), so a bad orb transcription can be replayed.
+# Same retention as dictation: one folder per person, saving stops by itself at ORB_CLIP_MAX; CHAT_ORB_CLIPS=0 off.
+ORB_CLIP_DIR = os.path.join(os.path.expanduser(os.environ.get("CHAT_ORB_CLIP_DIR", "~/chat-orb-clips")),
+                            os.path.basename(DICT_CLIP_DIR))
+ORB_CLIP_MAX = int(os.environ.get("CHAT_ORB_CLIP_MAX", str(DICT_CLIP_MAX)))
+ORB_CLIPS_ON = os.environ.get("CHAT_ORB_CLIPS", "1") != "0"
+SEG_NUM = re.compile(r"\b(floor|peak|seg|speech)=([0-9.]+)")
+
+
+def save_orb_clip(pcm, text, seg, ua, err=None):
+    try:
+        os.makedirs(ORB_CLIP_DIR, exist_ok=True)
+        if len([f for f in os.listdir(ORB_CLIP_DIR) if f.endswith(".wav")]) >= ORB_CLIP_MAX:
+            return
+        import wave
+        stem = os.path.join(ORB_CLIP_DIR, time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time()*1000) % 1000:03d}")
+        with wave.open(stem + ".wav", "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm)
+        nums = {k: float(v) for k, v in SEG_NUM.findall(seg or "")}
+        dev = chat_voice.device(ua) if chat_voice else None
+        note = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "seconds": round(len(pcm) / 32000, 2),
+                "whisper": text, "device": dev, "floor": nums.get("floor"), "peak": nums.get("peak"),
+                "seg": seg, "ua": (ua or "")[:200], "correct": None}
+        if err:
+            note["error"] = err
+        with open(stem + ".json", "w") as f:
+            json.dump(note, f)
+        log(f"orb clip saved {os.path.basename(stem)}")
+    except Exception as e:
+        log(f"orb clip save failed: {e}")
+
+
 # Dictation now sends every piece, noise included (Mike 2026-11-29, shower), so it uses the Go keyboard's
 # Whisper hint sentence (clean on its saved clips; it keeps punctuation) and drops the keyboard's known
 # invented lines (YouTube-subtitle filler Whisper makes up from noise or silence).
@@ -1041,6 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= WHISPER_MAX:
                 self.send_error(400)
                 return
+            pcm, seg, dictating = b"", "", (self.headers.get("X-Mode") or "") == "dict"
             try:
                 seg = (self.headers.get("X-Seg") or "")[:120]
                 if seg:
@@ -1054,7 +1089,11 @@ class Handler(BaseHTTPRequestHandler):
                     text = dict_clean(text)
                 if DICT_CLIPS_ON and (self.headers.get("X-Mode") or "") == "dict":
                     save_dict_clip(pcm, text, seg, self.headers.get("User-Agent"))
+                elif ORB_CLIPS_ON and not dictating:
+                    save_orb_clip(pcm, text, seg, self.headers.get("User-Agent"))
             except Exception as e:
+                if ORB_CLIPS_ON and not dictating and pcm:   # a turn Whisper failed on is kept too, for replay
+                    save_orb_clip(pcm, None, seg, self.headers.get("User-Agent"), str(e)[:200])
                 log(f"stt error: {e}")
                 self.send_error(502, str(e)[:200])
                 return
