@@ -5,7 +5,7 @@ Runs one long-lived `claude -p --input-format stream-json` per chat session, wit
 server in the user config (OpenBrain included), CLAUDE.md auto-discovery.
 Streams text deltas and tool activity to the browser as server-sent events.
 """
-import collections, glob, hmac, io, json, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, wave
+import collections, difflib, glob, hmac, io, json, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, wave
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -362,6 +362,50 @@ def dict_clean(text):
         out = ""
     if out != (text or "").strip():
         log(f"stt dict dropped invented text: {text!r} -> {out!r}")
+    return out
+
+
+# Invented endings (Mike 2026-12-04: "whisper is doing its weird ad words to the end of my sentences thing").
+# The hint sentence above keeps his punctuation and first words, but it also makes Whisper run on past his last word
+# ("...blocks the calls All right, thank you all. All right."). Replaying his 38 saved clips through tk-whisper: with
+# no hint no clip grew an ending; with the hint 15 did, and small.en/large-v3 (no hint) heard none of those endings.
+# So each piece is heard twice: the hinted words are kept up to the last word the plain pass also heard, and the
+# plain pass decides what comes after it (usually nothing). Costs one more base.en pass (~0.9 s) per piece.
+_TAIL_WORD = re.compile(r"[a-z0-9']+")
+
+
+def _tail_norm(w):
+    return "".join(_TAIL_WORD.findall(w.lower().replace("’", "'")))
+
+
+def dict_tail(hinted, plain):
+    hw, pw = (hinted or "").split(), (plain or "").split()
+    hn, pn = [_tail_norm(w) for w in hw], [_tail_norm(w) for w in pw]
+    if not any(pn):   # plain pass heard nothing: no evidence either way, keep the hinted words
+        return (hinted or "").strip()
+    last = None
+    for b in difflib.SequenceMatcher(None, hn, pn, autojunk=False).get_matching_blocks():
+        for k in range(b.size):
+            if hn[b.a + k]:
+                last = (b.a + k, b.b + k)
+    if last is None:
+        return (hinted or "").strip()
+    i, j = last
+    return " ".join(hw[:i + 1] + pw[j + 1:]).strip()
+
+
+def dict_whisper(pcm):
+    hinted = whisper_text(pcm, DICT_PROMPT)
+    if not re.search(r"[A-Za-z0-9]", hinted):
+        return hinted
+    try:
+        plain = whisper_text(pcm)
+    except RuntimeError as e:   # second pass failed: the hinted words still go out
+        log(f"stt dict plain pass failed: {e}")
+        return hinted
+    out = dict_tail(hinted, plain)
+    if out != hinted:
+        log(f"stt dict ending from plain pass: {hinted!r} -> {out!r}")
     return out
 
 
@@ -1082,7 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
                     log(f"stt seg {seg}")   # why the page ended the turn (pause/done/max) + its timings
                 pcm = self.rfile.read(n)
                 dictating = (self.headers.get("X-Mode") or "") == "dict"
-                stt = (lambda b: whisper_text(b, DICT_PROMPT)) if dictating else whisper_text
+                stt = dict_whisper if dictating else whisper_text
                 text = (chat_voice.transcribe(pcm, self.headers.get("User-Agent"), stt)
                         if VOICEID else stt(pcm))
                 if dictating:
